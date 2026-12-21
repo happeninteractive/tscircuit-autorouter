@@ -43,7 +43,10 @@ export class ValidateTraceSimplificationSolver extends BaseSolver {
       {
         connMap: preparedInput.connMap,
         traceClearance: preparedInput.srj.minTraceToPadEdgeClearance ?? 0.1,
-        viaClearance: 0.1,
+        viaClearance: Math.max(
+          getViaToPadClearance(preparedInput.originalSrj) ?? 0.1,
+          preparedInput.srj.minTraceToPadEdgeClearance ?? 0.1,
+        ),
         viaToPadClearance: getViaToPadClearance(preparedInput.originalSrj),
       },
     )

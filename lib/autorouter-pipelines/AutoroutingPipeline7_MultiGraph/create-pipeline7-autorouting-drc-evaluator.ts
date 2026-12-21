@@ -12,8 +12,28 @@ import {
   createPipeline7HdRoutesToSimplifiedPcbTracesConverter,
 } from "./convertPipeline7HdRoutesToSimplifiedPcbTraces"
 
-const AUTOROUTING_TRACE_CLEARANCE = 0.1
-const AUTOROUTING_VIA_CLEARANCE = 0.1
+const DEFAULT_AUTOROUTING_CLEARANCE = 0.1
+
+/**
+ * The copper gaps the autorouting DRC holds traces and vias to: the board's own
+ * minimum trace to pad edge gap and via to pad edge gap when it sets them, and
+ * 0.1 mm otherwise.
+ */
+export const getAutoroutingClearances = (
+  srj: Pick<
+    SimpleRouteJson,
+    | "minTraceToPadEdgeClearance"
+    | "minViaEdgeToPadEdgeClearance"
+    | "minPadEdgeToPadEdgeClearance"
+  >,
+) => ({
+  traceClearance:
+    srj.minTraceToPadEdgeClearance ?? DEFAULT_AUTOROUTING_CLEARANCE,
+  viaClearance: Math.max(
+    getViaToPadClearance(srj) ?? DEFAULT_AUTOROUTING_CLEARANCE,
+    srj.minTraceToPadEdgeClearance ?? DEFAULT_AUTOROUTING_CLEARANCE,
+  ),
+})
 
 /**
  * Scores Pipeline7 repair candidates with reusable autorouting-only DRC state.
@@ -37,6 +57,9 @@ export const createPipeline7AutoroutingDrcEvaluator = (
       conversionOptions.srjWithPointPairs.minViaDiameter,
   }
   const viaToPadClearance = getViaToPadClearance(conversionOptions.originalSrj)
+  const { traceClearance, viaClearance } = getAutoroutingClearances(
+    conversionOptions.originalSrj,
+  )
   // Size spatial cells near the widest copper feature and trace/via gaps,
   // avoiding board-size-dependent cells that grow coarse on large layouts.
   // The engine expands indexed obstacles by the configured pad clearance.
@@ -44,12 +67,12 @@ export const createPipeline7AutoroutingDrcEvaluator = (
     Math.max(
       getViaDimensions(conversionOptions.originalSrj).padDiameter,
       engineSrj.minTraceWidth,
-    ) + Math.max(AUTOROUTING_TRACE_CLEARANCE, AUTOROUTING_VIA_CLEARANCE)
+    ) + Math.max(traceClearance, viaClearance)
   const engine = new AutoroutingDrcEngine(engineSrj as RepairSimpleRouteJson, {
     connMap: conversionOptions.connMap,
     includeTraceViaOwnerMetadata: true,
-    traceClearance: AUTOROUTING_TRACE_CLEARANCE,
-    viaClearance: AUTOROUTING_VIA_CLEARANCE,
+    traceClearance,
+    viaClearance,
     viaToPadClearance,
     spatialCellSize,
   })

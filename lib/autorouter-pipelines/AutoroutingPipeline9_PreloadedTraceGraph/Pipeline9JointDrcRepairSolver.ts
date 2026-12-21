@@ -871,7 +871,10 @@ export class Pipeline9JointDrcRepairSolver extends BaseSolver {
     // The indexed engine applies one copper gap to both same-net and
     // different-net vias. Keep its search heuristic separate from the declared
     // electrical copper rule, which the reference evaluator and projection use.
-    const viaClearance = RELAXED_DRC_OPTIONS.viaClearance
+    const viaClearance = Math.max(
+      RELAXED_DRC_OPTIONS.viaClearance,
+      traceClearance,
+    )
     const viaToPadClearance = getViaToPadClearance(params.originalSrj)
     const viaHoleClearance =
       params.originalSrj.minViaHoleEdgeToViaHoleEdgeClearance ??
