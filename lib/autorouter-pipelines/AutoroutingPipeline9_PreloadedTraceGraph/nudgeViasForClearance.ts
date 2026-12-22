@@ -46,7 +46,8 @@ export const nudgeViasForClearance = (
         .filter((v) => distance(v) < SEARCH_RADIUS)
         .sort((a, b) => distance(a) - distance(b))
       for (const via of vias) {
-        const key = `${via.x},${via.y},${center.x},${center.y}`
+        // the moves of a via are the same whichever error led to it
+        const key = `${via.x},${via.y}`
         if (tried.has(key) || isRouteEnd(via)) continue
         tried.add(key)
         for (let step = 1; step <= MAX_STEPS; step++) {
