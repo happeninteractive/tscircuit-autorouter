@@ -1,4 +1,5 @@
 import type { SolverRuntimeExecutor } from "@tscircuit/solver-utils"
+import { Pipeline9ViaNudgeSolver } from "./Pipeline9ViaNudgeSolver"
 import { Pipeline9EffortCleanupSolver } from "./Pipeline9EffortCleanupSolver"
 import { createPipeline9AutoroutingDrcEvaluator } from "./createPipeline9AutoroutingDrcEvaluator"
 import { RectDiffPipeline } from "@tscircuit/rectdiff"
@@ -290,6 +291,7 @@ export class AutoroutingPipelineSolver9_PreloadedTraceGraph extends BaseSolver {
   minTraceWidth!: number
   effort: number
   effortCleanupSolver?: Pipeline9EffortCleanupSolver
+  viaNudgeSolver?: Pipeline9ViaNudgeSolver
   maxNodeDimension: number
   maxNodeRatio: number
   minNodeArea: number
@@ -990,6 +992,44 @@ export class AutoroutingPipelineSolver9_PreloadedTraceGraph extends BaseSolver {
         ]
       },
     ),
+    definePipelineStep("viaNudgeSolver", Pipeline9ViaNudgeSolver, (cms) => {
+      const evaluateDrc = createPipeline9AutoroutingDrcEvaluator({
+        inputSrj: {
+          ...cms.originalSrj,
+          traces: cms.getUpdatedPreloadedTraces(),
+        },
+        srjWithPointPairs: cms.srjWithPointPairs!,
+        includeBoardClearance: true,
+        drcOptions: {
+          traceClearance:
+            cms.originalSrj.minTraceToPadEdgeClearance ??
+            cms.originalSrj.defaultObstacleMargin ??
+            0.1,
+          viaClearance:
+            cms.originalSrj.minViaHoleEdgeToViaHoleEdgeClearance ?? 0.1,
+        },
+      })
+      return [
+        {
+          hdRoutes: cms.effortCleanupSolver!.getOutput(),
+          getErrors: (hdRoutes: HighDensityRoute[]) =>
+            evaluateDrc(
+              assignUniquePcbTraceIdsToNewTraces(
+                convertPipeline7HdRoutesToSimplifiedPcbTraces({
+                  connections: cms.netToPointPairsSolver!.newConnections,
+                  originalConnections: cms.originalSrj.connections,
+                  hdRoutes,
+                  layerCount: cms.srj.layerCount,
+                  obstacles: cms.srj.obstacles,
+                  defaultViaHoleDiameter: cms.viaHoleDiameter,
+                  connMap: cms.connMap,
+                }),
+                cms.originalSrj.traces ?? [],
+              ),
+            ).errorsWithCenters,
+        },
+      ]
+    }),
     definePipelineStep(
       "lengthMatchingPostProcessingSolver",
       LengthMatchingPostProcessingSolver,
@@ -1019,7 +1059,7 @@ export class AutoroutingPipelineSolver9_PreloadedTraceGraph extends BaseSolver {
             )
           }
         }
-        const hdRoutes = cms.effortCleanupSolver!.getOutput()
+        const hdRoutes = cms.viaNudgeSolver!.getOutput()
         const differentialPairs = (cms.srj.differentialPairs ?? []).map(
           (pair) => {
             const connectionNames = pair.connectionNames.map(
@@ -1540,6 +1580,9 @@ export class AutoroutingPipelineSolver9_PreloadedTraceGraph extends BaseSolver {
       return hdRoutes
     }
     return (
+      (this.viaNudgeSolver?.solved
+        ? this.viaNudgeSolver.getOutput()
+        : undefined) ??
       (this.effortCleanupSolver?.solved
         ? this.effortCleanupSolver.getOutput()
         : undefined) ??
