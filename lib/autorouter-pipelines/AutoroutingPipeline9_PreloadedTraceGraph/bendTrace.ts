@@ -15,6 +15,7 @@ const END = 0.02
 export const traceSpotsNear = (
   routes: HighDensityRoute[],
   center: { x: number; y: number },
+  reach = REACH,
 ): TraceSpot[] =>
   routes
     .flatMap((r, route) =>
@@ -30,7 +31,7 @@ export const traceSpotsNear = (
         const t = Math.max(low, Math.min(high, along / length ** 2))
         const spot = { route, segment, x: a.x + t * dx, y: a.y + t * dy }
         const d = Math.hypot(spot.x - center.x, spot.y - center.y)
-        return d < REACH ? [{ spot, d }] : []
+        return d < reach ? [{ spot, d }] : []
       }),
     )
     .sort((a, b) => a.d - b.d)
