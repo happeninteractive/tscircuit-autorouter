@@ -569,6 +569,9 @@ export class TraceWidthSolver extends BaseSolver {
     }
 
     if (!narrowestLimit) return undefined
+    // never narrower than the board's narrowest track: the end of a drawn track
+    // is seen as a tiny obstacle
+    narrowestLimit.width = Math.max(narrowestLimit.width, this.minTraceWidth)
     if (narrowestLimit.width >= traceWidth - COORDINATE_EPSILON) {
       return undefined
     }
