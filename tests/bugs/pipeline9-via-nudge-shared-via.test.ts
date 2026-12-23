@@ -20,7 +20,7 @@ test("tries the moves of a via once, however many errors are beside it", () => {
   const errors = () => {
     evaluations++
     return Array.from({ length: 10 }, (_, i) => ({
-      type: "pcb_trace_error",
+      type: "pcb_pad_pad_clearance_error",
       center: { x: 1 + i * 0.01, y: 0 },
     }))
   }

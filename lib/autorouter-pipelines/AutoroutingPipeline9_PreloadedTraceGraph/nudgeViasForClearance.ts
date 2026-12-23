@@ -1,10 +1,14 @@
 import type { HighDensityRoute } from "lib/types/high-density-types"
+import { bendTrace, traceSpotsNear } from "./bendTrace"
 
 type ClearanceError = { type?: string; center?: { x: number; y: number } }
 
 const STEP = 0.025
 const MAX_STEPS = 16
 const DIRECTIONS = 16
+const BEND_STEP = 0.05
+const BEND_STEPS = 4
+const BEND_DIRECTIONS = 8
 /** How far a reported error centre may be from the via that causes it. */
 const SEARCH_RADIUS = 1
 
@@ -13,8 +17,9 @@ const near = (a: { x: number; y: number }, b: { x: number; y: number }) =>
 
 /**
  * Moves vias that break a clearance by the smallest distance that lowers the
- * error count, taking the trace ends joined to them along. Vias at the end of a
- * route stay where they are.
+ * error count, taking the trace ends joined to them along, then bends traces
+ * away from the errors that are left. Vias and traces at the end of a route stay
+ * where they are.
  */
 export const nudgeViasForClearance = (
   hdRoutes: HighDensityRoute[],
@@ -36,6 +41,15 @@ export const nudgeViasForClearance = (
       [r.route[0], r.route.at(-1)].some((p) => p && near(p, via)),
     )
 
+  /** Takes the candidate if it has fewer errors. */
+  const accept = (candidate: HighDensityRoute[]): boolean => {
+    const candidateErrors = getErrors(candidate)
+    if (candidateErrors.length >= errors.length) return false
+    routes = candidate
+    errors = candidateErrors
+    return true
+  }
+
   const fixOne = (): boolean => {
     for (const { center } of errors) {
       if (!center) continue
@@ -53,17 +67,9 @@ export const nudgeViasForClearance = (
         for (let step = 1; step <= MAX_STEPS; step++) {
           for (let i = 0; i < DIRECTIONS; i++) {
             const angle = (2 * Math.PI * i) / DIRECTIONS
-            const candidate = move(
-              via,
-              via.x + step * STEP * Math.cos(angle),
-              via.y + step * STEP * Math.sin(angle),
-            )
-            const candidateErrors = getErrors(candidate)
-            if (candidateErrors.length < errors.length) {
-              routes = candidate
-              errors = candidateErrors
-              return true
-            }
+            const x = via.x + step * STEP * Math.cos(angle)
+            const y = via.y + step * STEP * Math.sin(angle)
+            if (accept(move(via, x, y))) return true
           }
         }
       }
@@ -71,6 +77,27 @@ export const nudgeViasForClearance = (
     return false
   }
 
-  while (errors.length > 0 && fixOne());
+  /** Bends the trace that runs past an error away from it. */
+  const bendOne = (): boolean => {
+    for (const { center, type } of errors) {
+      if (!center || !type?.includes("trace")) continue
+      const key = `bend ${center.x},${center.y}`
+      if (tried.has(key)) continue
+      tried.add(key)
+      for (const near of traceSpotsNear(routes, center)) {
+        for (let step = 1; step <= BEND_STEPS; step++) {
+          for (let i = 0; i < BEND_DIRECTIONS; i++) {
+            const angle = (2 * Math.PI * i) / BEND_DIRECTIONS
+            const x = near.x + step * BEND_STEP * Math.cos(angle)
+            const y = near.y + step * BEND_STEP * Math.sin(angle)
+            if (accept(bendTrace(routes, near, x, y))) return true
+          }
+        }
+      }
+    }
+    return false
+  }
+
+  while (errors.length > 0 && (fixOne() || bendOne()));
   return routes
 }

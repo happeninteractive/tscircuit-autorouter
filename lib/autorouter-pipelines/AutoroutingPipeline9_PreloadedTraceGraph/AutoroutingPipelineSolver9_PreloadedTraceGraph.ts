@@ -1,3 +1,4 @@
+import { growUnconnectedObstacles } from "./growUnconnectedObstacles"
 import type { SolverRuntimeExecutor } from "@tscircuit/solver-utils"
 import { Pipeline9ViaNudgeSolver } from "./Pipeline9ViaNudgeSolver"
 import { Pipeline9EffortCleanupSolver } from "./Pipeline9EffortCleanupSolver"
@@ -1154,8 +1155,9 @@ export class AutoroutingPipelineSolver9_PreloadedTraceGraph extends BaseSolver {
     public readonly opts: CapacityMeshSolverOptions = {},
   ) {
     super()
-    const srjWithBoardValidObstacleLayers =
-      createSrjWithBoardValidObstacleLayers(srj)
+    const srjWithBoardValidObstacleLayers = growUnconnectedObstacles(
+      createSrjWithBoardValidObstacleLayers(srj),
+    )
     this.originalSrj = srjWithBoardValidObstacleLayers
     this.opts = { ...opts }
     const mutableOpts = this.opts
