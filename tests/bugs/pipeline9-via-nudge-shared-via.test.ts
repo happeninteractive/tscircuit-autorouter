@@ -25,6 +25,6 @@ test("tries the moves of a via once, however many errors are beside it", () => {
     }))
   }
   expect(nudgeViasForClearance([route], errors)).toEqual([route])
-  // the first look, then 16 steps of 16 directions
-  expect(evaluations).toBe(1 + 16 * 16)
+  // the first look, the look round the via before moving it, then 16 steps of 16 directions
+  expect(evaluations).toBe(2 + 16 * 16)
 })
