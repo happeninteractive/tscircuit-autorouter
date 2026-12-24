@@ -2,7 +2,7 @@
 
 The built files of tscircuit's autorouter (release 0.0.1077), changed so that the router keeps the clearances a board asks for:
 
-- the autorouter fork, branch `board-clearances` (commit 8af9547): github.com/happeninteractive/tscircuit-autorouter
+- the autorouter fork, branch `board-clearances` (commit c4a9b95): github.com/happeninteractive/tscircuit-autorouter
 - the repair package it bundles, `high-density-repair03`, branch `board-clearances` (commit 872e3f4): github.com/happeninteractive/high-density-repair03
 
 Only `package.json` and `dist/` are here. To rebuild, check out the two branches above, build the router's GitHub-hosted dependencies first
