@@ -17,7 +17,9 @@ import { getJumpersGraphics } from "lib/utils/getJumperGraphics"
 import { createObjectsWithZLayers } from "lib/utils/createObjectsWithZLayers"
 import { isObstacleConnectedToRoute } from "lib/solvers/TraceWidthSolver/isObstacleConnectedToRoute"
 
-const CURSOR_STEP_DISTANCE = 0.1
+const WIDTH_SAMPLE_DISTANCE = 0.1
+/** A wider stretch shorter than this, between two narrower ones, stays narrow. */
+const MIN_WIDENED_LENGTH = 0.5
 const MIN_TERMINAL_TAPER_DISTANCE = 0.75
 const TERMINAL_TAPER_SEGMENT_COUNT = 8
 const COORDINATE_EPSILON = 1e-9
@@ -35,6 +37,12 @@ type RoutePoint = HighDensityRoute["route"][number]
 type TerminalPadLimit = {
   width: number
   neckDistance: number
+}
+type RoutePiece = {
+  start: RoutePoint
+  end: RoutePoint
+  length: number
+  width: number
 }
 type TaperRoutePointEntry = {
   distanceFromStart: number
@@ -55,12 +63,10 @@ export interface TraceWidthSolverInput {
 
 /**
  * TraceWidthSolver determines the optimal trace width for each route.
- * It uses a TRACE_WIDTH_SCHEDULE to try progressively narrower widths:
+ * Each short stretch of a trace gets the widest of
  * [nominalTraceWidth, (nominalTraceWidth + minTraceWidth)/2, minTraceWidth]
- *
- * For each trace, it walks along with a cursor checking clearance.
- * If clearance is insufficient for the current width, it tries the next
- * narrower width in the schedule.
+ * that keeps its clearance, so a trace is narrow only where space is short,
+ * such as between the pins of a chip.
  *
  * It only runs width adjustments for routes whose connection provides a
  * nominalTraceWidth; routes without one are passed through unchanged.
@@ -84,19 +90,13 @@ export class TraceWidthSolver extends BaseSolver {
   unprocessedRoutes: HighDensityRoute[] = []
   processedRoutes: HighDensityRoute[] = []
 
-  // Current trace being processed
+  // The trace whose clearances are being measured
   currentTrace: HighDensityRoute | null = null
-  cursorPosition: Point3D | null = null
-  currentTraceSegmentIndex = 0
-  currentTraceSegmentT = 0
-  currentScheduleIndex = 0
   currentTargetWidth: number = 0
-  hasInsufficientClearance = false
 
   // For visualization - track colliding objects
   lastCollidingObstacles: Obstacle[] = []
   lastCollidingRoutes: HighDensityRoute[] = []
-  lastClearance: number = Infinity
 
   obstacles: Obstacle[] = []
   obstacleSHI?: ObstacleSpatialHashIndex
@@ -159,154 +159,168 @@ export class TraceWidthSolver extends BaseSolver {
   }
 
   _step() {
-    // If no current trace, dequeue one
-    if (!this.currentTrace) {
-      const nextTrace = this.unprocessedRoutes.shift()
-
-      if (!nextTrace) {
-        // All traces processed
-        this.hdRoutesWithWidths = this.processedRoutes
-        this.solved = true
-        return
-      }
-
-      // Initialize the new trace processing
-      const nominalTraceWidth = this.getNominalTraceWidthForRoute(nextTrace)
-      if (nominalTraceWidth === undefined) {
-        const traceWidth = nextTrace.traceThickness ?? this.minTraceWidth
-        this.processedRoutes.push(
-          this.createRouteWithWidth(nextTrace, traceWidth),
-        )
-        this.currentTrace = null
-        return
-      }
-
-      this.currentTrace = nextTrace
-      this.nominalTraceWidth = nominalTraceWidth
-      const midWidth = (this.nominalTraceWidth + this.minTraceWidth) / 2
-      this.TRACE_WIDTH_SCHEDULE = [this.nominalTraceWidth, midWidth]
-      if (this.currentTrace.route.length < 2) {
-        // Trace is too short to process, just pass it through with minTraceWidth
-        this.processedRoutes.push(
-          this.createRouteWithWidth(this.currentTrace, this.minTraceWidth),
-        )
-        this.currentTrace = null
-        return
-      }
-
-      // Start with the widest width in the schedule
-      this.currentScheduleIndex = 0
-      this.currentTargetWidth = this.TRACE_WIDTH_SCHEDULE[0]!
-      this.initializeCursor()
+    const nextTrace = this.unprocessedRoutes.shift()
+    if (!nextTrace) {
+      this.hdRoutesWithWidths = this.processedRoutes
+      this.solved = true
       return
     }
 
-    // Step the cursor forward along the trace
-    const stepped = this.stepCursorForward()
+    const nominalTraceWidth = this.getNominalTraceWidthForRoute(nextTrace)
+    if (nominalTraceWidth === undefined) {
+      const traceWidth = nextTrace.traceThickness ?? this.minTraceWidth
+      this.processedRoutes.push(
+        this.createRouteWithWidth(nextTrace, traceWidth),
+      )
+      return
+    }
 
-    // Before accepting a width, also check entire segments. Cursor samples can
-    // miss short segments, corners, and the final fraction of a route.
-    const clearance = stepped
-      ? this.getClearanceForSegment(this.cursorPosition!, this.cursorPosition!)
-      : this.getMinimumRouteClearance()
+    this.nominalTraceWidth = nominalTraceWidth
+    this.TRACE_WIDTH_SCHEDULE = [
+      nominalTraceWidth,
+      (nominalTraceWidth + this.minTraceWidth) / 2,
+    ]
+    if (nextTrace.route.length < 2) {
+      this.processedRoutes.push(
+        this.createRouteWithWidth(nextTrace, this.minTraceWidth),
+      )
+      return
+    }
 
-    // Hole distances are normalized to the existing obstacle margin below.
-    const requiredClearance = this.currentTargetWidth / 2 + this.obstacleMargin
-    if (clearance < requiredClearance) {
-      // Collision found - this width doesn't work, try the next narrower width
-      this.hasInsufficientClearance = true
-      this.currentScheduleIndex++
+    this.currentTrace = nextTrace
+    this.currentTargetWidth = nominalTraceWidth
+    this.lastCollidingObstacles = []
+    this.lastCollidingRoutes = []
+    const tapered = this.createRouteWithWidth(nextTrace, nominalTraceWidth)
+    const widened = {
+      ...tapered,
+      route: this.narrowWhereSpaceIsShort(tapered.route),
+    }
+    // the narrowest the trace is anywhere: each point carries its own width
+    widened.traceThickness = Math.min(
+      ...widened.route.map((point) => point.traceThickness!),
+    )
+    this.processedRoutes.push(widened)
+    this.hdRouteSHI.removeRoute(widened.connectionName)
+    this.hdRouteSHI.addRoute(widened)
+    this.currentTrace = null
+  }
 
-      if (this.currentScheduleIndex < this.TRACE_WIDTH_SCHEDULE.length) {
-        // Try the next width in the schedule
-        this.currentTargetWidth =
-          this.TRACE_WIDTH_SCHEDULE[this.currentScheduleIndex]!
-        this.initializeCursor()
-      } else {
-        // Exhausted all widths in schedule, use minTraceWidth as fallback
-        this.finalizeCurrentTrace(this.minTraceWidth)
+  /** The widest scheduled width that keeps the clearance between two points. */
+  private getWidthThatFits(start: RoutePoint, end: RoutePoint): number {
+    const clearance = this.getClearanceForSegment(start, end)
+    const fitting = this.TRACE_WIDTH_SCHEDULE.find(
+      (width) => width / 2 + this.obstacleMargin <= clearance,
+    )
+    return fitting ?? this.minTraceWidth
+  }
+
+  /** Cuts the segment into short stretches, each with the width that fits it. */
+  private getRoutePieces(start: RoutePoint, end: RoutePoint): RoutePiece[] {
+    const length = distance(start, end)
+    const isCopper =
+      start.z === end.z &&
+      !(start.insideJumperPad && end.insideJumperPad) &&
+      start.toNextSegmentType !== "through_obstacle"
+    const count = isCopper
+      ? Math.max(1, Math.ceil(length / WIDTH_SAMPLE_DISTANCE))
+      : 1
+    const thicknessAt = (t: number): number =>
+      start.traceThickness! +
+      (end.traceThickness! - start.traceThickness!) * t
+    const pointAt = (t: number): RoutePoint => {
+      if (t === 0) return start
+      if (t === 1) return end
+      return {
+        x: start.x + (end.x - start.x) * t,
+        y: start.y + (end.y - start.y) * t,
+        z: start.z,
+        traceThickness: thicknessAt(t),
       }
-    } else if (!stepped) {
-      this.finalizeCurrentTrace(this.currentTargetWidth)
+    }
+    return Array.from({ length: count }, (_, index) => {
+      const pieceStart = pointAt(index / count)
+      const pieceEnd = pointAt((index + 1) / count)
+      return {
+        start: pieceStart,
+        end: pieceEnd,
+        length: length / count,
+        width: isCopper
+          ? this.getWidthThatFits(pieceStart, pieceEnd)
+          : this.nominalTraceWidth,
+      }
+    })
+  }
+
+  /** Keeps a trace from swelling for a moment between two narrow stretches. */
+  private narrowShortSwellings(pieces: RoutePiece[]): void {
+    let runStart = 0
+    for (let index = 1; index <= pieces.length; index++) {
+      const width = pieces[runStart]!.width
+      if (index < pieces.length && pieces[index]!.width === width) continue
+      const before = pieces[runStart - 1]?.width
+      const after = pieces[index]?.width
+      const run = pieces.slice(runStart, index)
+      const runLength = run.reduce((total, piece) => total + piece.length, 0)
+      if (
+        before !== undefined &&
+        after !== undefined &&
+        before < width &&
+        after < width &&
+        runLength < MIN_WIDENED_LENGTH
+      ) {
+        for (const piece of run) piece.width = Math.max(before, after)
+      }
+      runStart = index
     }
   }
 
-  /**
-   * Initializes/resets the cursor for processing a trace
-   */
-  private initializeCursor() {
-    if (!this.currentTrace) return
-    const startPoint = this.currentTrace.route[0]!
-    this.cursorPosition = { ...startPoint }
-    this.currentTraceSegmentIndex = 0
-    this.currentTraceSegmentT = 0
-    this.hasInsufficientClearance = false
-  }
+  private narrowWhereSpaceIsShort(route: RoutePoint[]): RoutePoint[] {
+    const pieces = route
+      .slice(1)
+      .flatMap((end, index) => this.getRoutePieces(route[index]!, end))
+    this.narrowShortSwellings(pieces)
 
-  /**
-   * Steps the cursor forward by CURSOR_STEP_DISTANCE along the trace
-   * Returns false if we've reached the end of the trace
-   * Skips segments where both endpoints are inside jumper pads
-   */
-  private stepCursorForward(): boolean {
-    if (!this.currentTrace || !this.cursorPosition) return false
-
-    const route = this.currentTrace.route
-    let remainingDistance = CURSOR_STEP_DISTANCE
-
-    while (remainingDistance > 0) {
-      if (this.currentTraceSegmentIndex >= route.length - 1) {
-        return false
-      }
-
-      const segStart = route[this.currentTraceSegmentIndex]!
-      const segEnd = route[this.currentTraceSegmentIndex + 1]!
-
-      // Skip segments entirely inside jumper pads
-      if (segStart.insideJumperPad && segEnd.insideJumperPad) {
-        this.currentTraceSegmentIndex++
-        this.currentTraceSegmentT = 0
-        continue
-      }
-
-      const segDx = segEnd.x - segStart.x
-      const segDy = segEnd.y - segStart.y
-      const segLength = Math.sqrt(segDx * segDx + segDy * segDy)
-
-      if (segLength === 0) {
-        this.currentTraceSegmentIndex++
-        this.currentTraceSegmentT = 0
-        continue
-      }
-
-      const currentDistInSeg = this.currentTraceSegmentT * segLength
-      const distToSegEnd = segLength - currentDistInSeg
-
-      if (remainingDistance <= distToSegEnd) {
-        const newDistInSeg = currentDistInSeg + remainingDistance
-        this.currentTraceSegmentT = newDistInSeg / segLength
-
-        this.cursorPosition = {
-          x: segStart.x + segDx * this.currentTraceSegmentT,
-          y: segStart.y + segDy * this.currentTraceSegmentT,
-          z: segStart.z,
-        }
-
-        return true
-      } else {
-        remainingDistance -= distToSegEnd
-        this.currentTraceSegmentIndex++
-        this.currentTraceSegmentT = 0
-
-        if (this.currentTraceSegmentIndex >= route.length - 1) {
-          const lastPoint = route[route.length - 1]!
-          this.cursorPosition = { ...lastPoint }
-          return false
-        }
-      }
+    const narrowed: RoutePoint[] = []
+    const add = (point: RoutePoint, width: number): void => {
+      narrowed.push({
+        ...point,
+        traceThickness: Math.min(point.traceThickness!, width),
+      })
     }
-
-    return true
+    // Both ends of a wider stretch are stepped in from a narrower neighbour, so
+    // the trace is within its clearance whichever end gives a segment its width.
+    const stepInto = (piece: RoutePiece, from: "start" | "end"): void => {
+      const near = piece[from]
+      const far = piece[from === "start" ? "end" : "start"]
+      const t = 0.5
+      add(
+        {
+          x: near.x + (far.x - near.x) * t,
+          y: near.y + (far.y - near.y) * t,
+          z: near.z,
+          traceThickness: (near.traceThickness! + far.traceThickness!) / 2,
+        },
+        piece.width,
+      )
+    }
+    for (const [index, piece] of pieces.entries()) {
+      const previous = pieces[index - 1]
+      const widens = previous !== undefined && previous.width < piece.width
+      const narrows = previous !== undefined && previous.width > piece.width
+      const isVertex = route.includes(piece.start)
+      if (narrows) stepInto(previous, "end")
+      if (isVertex || widens || narrows) {
+        add(
+          piece.start,
+          Math.min(piece.width, previous?.width ?? piece.width),
+        )
+      }
+      if (widens) stepInto(piece, "start")
+    }
+    const last = pieces[pieces.length - 1]!
+    add(last.end, last.width)
+    return narrowed
   }
 
   /**
@@ -338,25 +352,6 @@ export class TraceWidthSolver extends BaseSolver {
     }
 
     return false
-  }
-
-  /**
-   * Checks continuous copper segments before accepting a width, including routes
-   * shorter than the cursor step and the unsampled tail of longer routes.
-   */
-  private getMinimumRouteClearance(): number {
-    if (!this.currentTrace) return Infinity
-    let clearance = Infinity
-    const route = this.currentTrace.route
-    for (let index = 0; index < route.length - 1; index++) {
-      const start = route[index]!
-      const end = route[index + 1]!
-      if (start.z !== end.z) continue
-      if (start.insideJumperPad && end.insideJumperPad) continue
-      if (start.toNextSegmentType === "through_obstacle") continue
-      clearance = Math.min(clearance, this.getClearanceForSegment(start, end))
-    }
-    return clearance
   }
 
   private getClearanceForSegment(start: Point3D, end: Point3D): number {
@@ -472,7 +467,6 @@ export class TraceWidthSolver extends BaseSolver {
         this.lastCollidingRoutes.push(route)
       }
     }
-    this.lastClearance = minClearance
     return minClearance
   }
 
@@ -809,25 +803,6 @@ export class TraceWidthSolver extends BaseSolver {
     }
   }
 
-  /**
-   * Finalizes the current trace with the given width
-   */
-  private finalizeCurrentTrace(traceWidth: number) {
-    if (!this.currentTrace) return
-
-    const routeWithWidth = this.createRouteWithWidth(
-      this.currentTrace,
-      traceWidth,
-    )
-
-    this.processedRoutes.push(routeWithWidth)
-    this.hdRouteSHI.removeRoute(routeWithWidth.connectionName)
-    this.hdRouteSHI.addRoute(routeWithWidth)
-    this.currentTrace = null
-    this.cursorPosition = null
-    this.hasInsufficientClearance = false
-  }
-
   visualize(): GraphicsObject {
     const scheduleStr = this.TRACE_WIDTH_SCHEDULE.map((w) => w.toFixed(2)).join(
       ", ",
@@ -939,49 +914,6 @@ export class TraceWidthSolver extends BaseSolver {
         })
         visualization.rects.push(...(jumperGraphics.rects ?? []))
         visualization.lines.push(...(jumperGraphics.lines ?? []))
-      }
-    }
-
-    // Draw current trace being processed (if any)
-    if (this.currentTrace) {
-      for (let i = 0; i < this.currentTrace.route.length - 1; i++) {
-        const current = this.currentTrace.route[i]!
-        const next = this.currentTrace.route[i + 1]!
-
-        // Skip segments inside jumper pads
-        if (current.insideJumperPad && next.insideJumperPad) {
-          continue
-        }
-
-        if (current.z === next.z) {
-          visualization.lines.push({
-            points: [
-              { x: current.x, y: current.y },
-              { x: next.x, y: next.y },
-            ],
-            strokeColor: "cyan",
-            strokeWidth: this.currentTrace.traceThickness ?? this.minTraceWidth,
-            label: `Processing: ${this.currentTrace.connectionName}`,
-          })
-        }
-      }
-
-      // Draw cursor position
-      if (this.cursorPosition) {
-        visualization.circles.push({
-          center: { x: this.cursorPosition.x, y: this.cursorPosition.y },
-          radius: this.currentTargetWidth / 2,
-          stroke: this.hasInsufficientClearance ? "red" : "green",
-          fill: "none",
-          label: `Testing width: ${this.currentTargetWidth.toFixed(2)}mm (clearance: ${this.lastClearance.toFixed(2)}mm)`,
-        })
-
-        visualization.points.push({
-          x: this.cursorPosition.x,
-          y: this.cursorPosition.y,
-          color: "orange",
-          label: "Cursor",
-        })
       }
     }
 
