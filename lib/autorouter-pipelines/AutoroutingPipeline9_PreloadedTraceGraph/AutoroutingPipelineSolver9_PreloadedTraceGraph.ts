@@ -72,6 +72,7 @@ import { SingleLayerNodeMergerSolver } from "../../solvers/SingleLayerNodeMerger
 import { StrawSolver } from "../../solvers/StrawSolver/StrawSolver"
 import { TraceSimplificationSolver } from "@tscircuit/trace-simplification-solver"
 import { TraceWidthSolver } from "../../solvers/TraceWidthSolver/TraceWidthSolver"
+import type { TraceWidthShortfall } from "../../solvers/TraceWidthSolver/TraceWidthShortfall"
 import { LengthMatchingPostProcessingSolver } from "../../solvers/length-matching-post-processing-solver"
 import { applyFixedRouteReplacementsToPreloadedTraces } from "./applyFixedRouteReplacementsToPreloadedTraces"
 import { assignUniquePcbTraceIdsToNewTraces } from "./assignUniquePcbTraceIdsToNewTraces"
@@ -1331,6 +1332,14 @@ export class AutoroutingPipelineSolver9_PreloadedTraceGraph extends BaseSolver {
   /** Per-connection solo search compute cost; known once port-point pathing starts. */
   getComputeCostSummary() {
     return this.portPointPathingSolver?.getComputeCostSummary()
+  }
+
+  /** Every routed stretch narrower than its connection wants, and why. */
+  getTraceWidthShortfalls(): TraceWidthShortfall[] {
+    if (!this.traceWidthSolver) {
+      throw new Error("Trace widths have not been solved yet")
+    }
+    return this.traceWidthSolver.widthShortfalls
   }
 
   visualize(): GraphicsObject {

@@ -16,6 +16,7 @@ import { GraphicsObject } from "graphics-debug"
 import { getJumpersGraphics } from "lib/utils/getJumperGraphics"
 import { createObjectsWithZLayers } from "lib/utils/createObjectsWithZLayers"
 import { isObstacleConnectedToRoute } from "lib/solvers/TraceWidthSolver/isObstacleConnectedToRoute"
+import type { TraceWidthShortfall } from "lib/solvers/TraceWidthSolver/TraceWidthShortfall"
 
 const WIDTH_SAMPLE_DISTANCE = 0.1
 /** A wider stretch shorter than this, between two narrower ones, stays narrow. */
@@ -38,11 +39,17 @@ type TerminalPadLimit = {
   width: number
   neckDistance: number
 }
+type Blocker = {
+  reason: "obstacle" | "trace" | "via"
+  blockedBy: string
+  widthThatFits: number
+}
 type RoutePiece = {
   start: RoutePoint
   end: RoutePoint
   length: number
   width: number
+  blocker?: Blocker
 }
 type TaperRoutePointEntry = {
   distanceFromStart: number
@@ -87,12 +94,18 @@ export class TraceWidthSolver extends BaseSolver {
   TRACE_WIDTH_SCHEDULE: number[]
   connectionNominalTraceWidthMap: Map<string, number>
 
+  /** Every stretch left narrower than its connection wants, and why. */
+  widthShortfalls: TraceWidthShortfall[] = []
+
   unprocessedRoutes: HighDensityRoute[] = []
   processedRoutes: HighDensityRoute[] = []
 
   // The trace whose clearances are being measured
   currentTrace: HighDensityRoute | null = null
   currentTargetWidth: number = 0
+
+  // What is closest to the stretch last measured
+  nearestBlocker?: Blocker
 
   // For visualization - track colliding objects
   lastCollidingObstacles: Obstacle[] = []
@@ -162,6 +175,7 @@ export class TraceWidthSolver extends BaseSolver {
     const nextTrace = this.unprocessedRoutes.shift()
     if (!nextTrace) {
       this.hdRoutesWithWidths = this.processedRoutes
+      this.warnAboutShortfalls()
       this.solved = true
       return
     }
@@ -206,13 +220,38 @@ export class TraceWidthSolver extends BaseSolver {
     this.currentTrace = null
   }
 
+  private warnAboutShortfalls(): void {
+    const byConnection = Map.groupBy(
+      this.widthShortfalls,
+      (shortfall) => shortfall.connectionName,
+    )
+    for (const [name, shortfalls] of byConnection) {
+      const total = shortfalls.reduce((sum, s) => sum + s.length, 0)
+      const stretches = [...shortfalls]
+        .sort((a, b) => b.length - a.length)
+        .slice(0, 3)
+        .map(
+          (s) =>
+            `${s.length.toFixed(1)} mm at ${s.width} mm near (${s.start.x.toFixed(2)}, ${s.start.y.toFixed(2)}): ${s.reason}${s.blockedBy ? ` ${s.blockedBy}` : ""}`,
+        )
+      console.warn(
+        `TraceWidthSolver: ${name} wants ${shortfalls[0]!.wantedWidth} mm and is narrower for ${total.toFixed(1)} mm. ${stretches.join("; ")}`,
+      )
+    }
+  }
+
   /** The widest scheduled width that keeps the clearance between two points. */
-  private getWidthThatFits(start: RoutePoint, end: RoutePoint): number {
+  private getWidthThatFits(
+    start: RoutePoint,
+    end: RoutePoint,
+  ): { width: number; blocker?: Blocker } {
     const clearance = this.getClearanceForSegment(start, end)
     const fitting = this.TRACE_WIDTH_SCHEDULE.find(
       (width) => width / 2 + this.obstacleMargin <= clearance,
     )
-    return fitting ?? this.minTraceWidth
+    const width = fitting ?? this.minTraceWidth
+    if (width >= this.currentTargetWidth) return { width }
+    return { width, blocker: this.nearestBlocker }
   }
 
   /** Cuts the segment into short stretches, each with the width that fits it. */
@@ -245,9 +284,9 @@ export class TraceWidthSolver extends BaseSolver {
         start: pieceStart,
         end: pieceEnd,
         length: length / count,
-        width: isCopper
+        ...(isCopper
           ? this.getWidthThatFits(pieceStart, pieceEnd)
-          : this.nominalTraceWidth,
+          : { width: this.nominalTraceWidth }),
       }
     })
   }
@@ -275,11 +314,60 @@ export class TraceWidthSolver extends BaseSolver {
     }
   }
 
+  /** Lists the stretches narrower than wanted, joining neighbours with one cause. */
+  private recordShortfalls(connectionName: string, pieces: RoutePiece[]): void {
+    let last: TraceWidthShortfall | undefined
+    for (const { start, end, length, width, blocker } of pieces) {
+      // the thickness before narrowing is below the wanted width near an end pad
+      const taper = Math.max(start.traceThickness!, end.traceThickness!)
+      const actual = Math.min(width, taper)
+      if (actual >= this.currentTargetWidth - COORDINATE_EPSILON) {
+        last = undefined
+        continue
+      }
+      const reason =
+        taper < width
+          ? "terminal_pad"
+          : (blocker?.reason ?? "between_narrow_stretches")
+      const blockedBy = reason === blocker?.reason ? blocker.blockedBy : undefined
+      if (
+        last?.reason === reason &&
+        last.blockedBy === blockedBy &&
+        last.z === start.z
+      ) {
+        last.end = { x: end.x, y: end.y }
+        last.length += length
+        last.width = Math.min(last.width, actual)
+        if (blockedBy) {
+          last.widthThatFits = Math.min(
+            last.widthThatFits!,
+            blocker!.widthThatFits,
+          )
+        }
+        continue
+      }
+      last = {
+        connectionName,
+        wantedWidth: this.currentTargetWidth,
+        width: actual,
+        z: start.z,
+        start: { x: start.x, y: start.y },
+        end: { x: end.x, y: end.y },
+        length,
+        reason,
+        blockedBy,
+        widthThatFits: blockedBy ? blocker!.widthThatFits : undefined,
+      }
+      this.widthShortfalls.push(last)
+    }
+  }
+
   private narrowWhereSpaceIsShort(route: RoutePoint[]): RoutePoint[] {
     const pieces = route
       .slice(1)
       .flatMap((end, index) => this.getRoutePieces(route[index]!, end))
     this.narrowShortSwellings(pieces)
+    this.recordShortfalls(this.currentTrace!.connectionName, pieces)
 
     const narrowed: RoutePoint[] = []
     const add = (point: RoutePoint, width: number): void => {
@@ -360,6 +448,18 @@ export class TraceWidthSolver extends BaseSolver {
       this.currentTrace.rootConnectionName ?? this.currentTrace.connectionName
     const requiredClearance = this.currentTargetWidth / 2 + this.obstacleMargin
     let minClearance = Infinity
+    this.nearestBlocker = undefined
+    const consider = (
+      reason: Blocker["reason"],
+      blockedBy: () => string,
+      clearance: number,
+    ): void => {
+      if (clearance >= minClearance) return
+      minClearance = clearance
+      if (clearance >= requiredClearance) return
+      const widthThatFits = Math.max(0, 2 * (clearance - this.obstacleMargin))
+      this.nearestBlocker = { reason, blockedBy: blockedBy(), widthThatFits }
+    }
     this.lastCollidingObstacles = []
     this.lastCollidingRoutes = []
 
@@ -409,7 +509,7 @@ export class TraceWidthSolver extends BaseSolver {
           (end.x - obstacle.center.x) * sin + (end.y - obstacle.center.y) * cos,
       }
       const physicalClearance =
-        obstacle.isNonPlatedHole && obstacle.shape === "circle"
+        obstacle.shape === "circle"
           ? segmentToCircleMinDistance(start, end, {
               ...obstacle.center,
               radius: obstacle.width / 2,
@@ -423,7 +523,14 @@ export class TraceWidthSolver extends BaseSolver {
         ? (this.minTraceToHoleEdgeClearance ?? this.obstacleMargin)
         : this.obstacleMargin
       const clearance = physicalClearance - (margin - this.obstacleMargin)
-      minClearance = Math.min(minClearance, clearance)
+      consider(
+        "obstacle",
+        () =>
+          obstacle.obstacleId ??
+          obstacle.connectedTo[0] ??
+          `${obstacle.shape ?? "rect"} ${obstacle.width.toFixed(2)}x${obstacle.height.toFixed(2)} at (${obstacle.center.x.toFixed(2)}, ${obstacle.center.y.toFixed(2)})`,
+        clearance,
+      )
       if (clearance < requiredClearance)
         this.lastCollidingObstacles.push(obstacle)
     }
@@ -453,17 +560,19 @@ export class TraceWidthSolver extends BaseSolver {
       }
       // The spatial index returns owning routes for both traces and vias.
       // Measure each via's copper radius, not its owner's trace half-width.
+      let viaClearance = Infinity
       for (const via of route.vias) {
-        clearance = Math.min(
-          clearance,
+        viaClearance = Math.min(
+          viaClearance,
           segmentToCircleMinDistance(start, end, {
             ...via,
             radius: route.viaDiameter / 2,
           }),
         )
       }
-      minClearance = Math.min(minClearance, clearance)
-      if (clearance < requiredClearance) {
+      consider("trace", () => otherRoot, clearance)
+      consider("via", () => otherRoot, viaClearance)
+      if (Math.min(clearance, viaClearance) < requiredClearance) {
         this.lastCollidingRoutes.push(route)
       }
     }
