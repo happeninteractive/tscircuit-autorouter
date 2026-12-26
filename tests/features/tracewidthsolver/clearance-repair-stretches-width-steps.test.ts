@@ -66,7 +66,8 @@ test("the clearance repair pulls the two ends of a width step apart", () => {
     effort: 1,
   })
   solver.solve()
-  const route = solver.getOutput()[0]!.route
+  const route: Array<{ x: number; y: number; traceThickness?: number }> =
+    solver.getOutput()[0]!.route
 
   const longestStep = Math.max(
     ...route.slice(1).map((end, i) => {

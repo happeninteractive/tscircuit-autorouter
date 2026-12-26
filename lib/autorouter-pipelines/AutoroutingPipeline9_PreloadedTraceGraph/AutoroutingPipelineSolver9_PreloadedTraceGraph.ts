@@ -120,6 +120,11 @@ interface CapacityMeshSolverOptions {
   /** Retain low-level high-density search history for visualization. */
   captureSearchDebug?: boolean
   powerTraceExpansion?: PowerTraceExpanderOptions
+  /**
+   * Experimental. Path search leaves room for the widest width any connection
+   * wants, in place of the narrowest the board allows.
+   */
+  planAtNominalWidth?: boolean
 }
 export type AutoroutingPipelineSolverOptions = CapacityMeshSolverOptions
 
@@ -461,7 +466,7 @@ export class AutoroutingPipelineSolver9_PreloadedTraceGraph extends BaseSolver {
         {
           nodes: cms.capacityNodes!,
           edges: cms.capacityEdges || [],
-          traceWidth: cms.minTraceWidth,
+          traceWidth: cms.getPlanningTraceWidth(),
           colorMap: cms.colorMap,
           shouldReturnCrampedPortPoints: true,
           connections: cms.srjWithPointPairs!.connections,
@@ -663,7 +668,7 @@ export class AutoroutingPipelineSolver9_PreloadedTraceGraph extends BaseSolver {
             viaHoleDiameter: cms.viaHoleDiameter,
             minViaHoleEdgeToViaHoleEdgeClearance:
               cms.originalSrj.minViaHoleEdgeToViaHoleEdgeClearance ?? 0.1,
-            traceWidth: cms.minTraceWidth,
+            traceWidth: cms.getPlanningTraceWidth(),
             obstacleMargin,
             viaToPadClearance: cms.srj.minViaEdgeToPadEdgeClearance,
             effort: Math.min(1, cms.effort),
@@ -1332,6 +1337,17 @@ export class AutoroutingPipelineSolver9_PreloadedTraceGraph extends BaseSolver {
   /** Per-connection solo search compute cost; known once port-point pathing starts. */
   getComputeCostSummary() {
     return this.portPointPathingSolver?.getComputeCostSummary()
+  }
+
+  /** The width path search keeps room for. */
+  getPlanningTraceWidth(): number {
+    if (!this.opts.planAtNominalWidth) return this.minTraceWidth
+    return Math.max(
+      this.minTraceWidth,
+      ...this.originalSrj.connections.map(
+        (connection) => connection.nominalTraceWidth ?? 0,
+      ),
+    )
   }
 
   /** Every routed stretch narrower than its connection wants, and why. */
