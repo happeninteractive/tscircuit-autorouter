@@ -442,6 +442,15 @@ export class TraceWidthSolver extends BaseSolver {
     return false
   }
 
+  private getObstacleName(obstacle: Obstacle): string {
+    const name =
+      obstacle.obstacleId ??
+      obstacle.connectedTo[0] ??
+      `${obstacle.width.toFixed(2)}x${obstacle.height.toFixed(2)} at (${obstacle.center.x.toFixed(2)}, ${obstacle.center.y.toFixed(2)})`
+    if (obstacle.shape !== "circle" || obstacle.isNonPlatedHole) return name
+    return `${name} (round, measured as its square)`
+  }
+
   private getClearanceForSegment(start: Point3D, end: Point3D): number {
     if (!this.currentTrace) return Infinity
     const rootConnectionName =
@@ -509,7 +518,7 @@ export class TraceWidthSolver extends BaseSolver {
           (end.x - obstacle.center.x) * sin + (end.y - obstacle.center.y) * cos,
       }
       const physicalClearance =
-        obstacle.shape === "circle"
+        obstacle.isNonPlatedHole && obstacle.shape === "circle"
           ? segmentToCircleMinDistance(start, end, {
               ...obstacle.center,
               radius: obstacle.width / 2,
@@ -523,14 +532,7 @@ export class TraceWidthSolver extends BaseSolver {
         ? (this.minTraceToHoleEdgeClearance ?? this.obstacleMargin)
         : this.obstacleMargin
       const clearance = physicalClearance - (margin - this.obstacleMargin)
-      consider(
-        "obstacle",
-        () =>
-          obstacle.obstacleId ??
-          obstacle.connectedTo[0] ??
-          `${obstacle.shape ?? "rect"} ${obstacle.width.toFixed(2)}x${obstacle.height.toFixed(2)} at (${obstacle.center.x.toFixed(2)}, ${obstacle.center.y.toFixed(2)})`,
-        clearance,
-      )
+      consider("obstacle", () => this.getObstacleName(obstacle), clearance)
       if (clearance < requiredClearance)
         this.lastCollidingObstacles.push(obstacle)
     }
