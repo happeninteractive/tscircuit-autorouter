@@ -1,3 +1,4 @@
+import { getNarrowStretches, type NarrowStretch } from "./getNarrowStretches"
 import { growUnconnectedObstacles } from "./growUnconnectedObstacles"
 import type { SolverRuntimeExecutor } from "@tscircuit/solver-utils"
 import { Pipeline9ViaNudgeSolver } from "./Pipeline9ViaNudgeSolver"
@@ -121,10 +122,18 @@ interface CapacityMeshSolverOptions {
   captureSearchDebug?: boolean
   powerTraceExpansion?: PowerTraceExpanderOptions
   /**
-   * Experimental. Path search leaves room for the widest width any connection
-   * wants, in place of the narrowest the board allows.
+   * Path search leaves room for the widest width any connection wants, up to
+   * twice the board's minimum, so one very wide net does not widen every path.
+   * Off by default: on boards with many round holes, the repair steps can leave
+   * the wider paths closer to a hole than the clearance allows.
    */
   planAtNominalWidth?: boolean
+  /**
+   * The power trace expansion pass widens and reroutes every net wanting more
+   * than the board's minimum, not only nets wanting twice as much. On by
+   * default. `powerTraceExpansion.onlyConnectionNames` overrides it.
+   */
+  expandEveryWiderNet?: boolean
 }
 export type AutoroutingPipelineSolverOptions = CapacityMeshSolverOptions
 
@@ -1137,7 +1146,10 @@ export class AutoroutingPipelineSolver9_PreloadedTraceGraph extends BaseSolver {
         const configuredOptions = cms.opts.powerTraceExpansion ?? {}
         const onlyConnectionNames =
           configuredOptions.onlyConnectionNames ??
-          getPowerTraceExpansionConnectionNames(cms.originalSrj)
+          getPowerTraceExpansionConnectionNames(
+            cms.originalSrj,
+            cms.opts.expandEveryWiderNet ?? true,
+          )
         return [
           preparePipeline7PowerTraceExpansionInput({
             originalSrj: cms.originalSrj,
@@ -1342,11 +1354,20 @@ export class AutoroutingPipelineSolver9_PreloadedTraceGraph extends BaseSolver {
   /** The width path search keeps room for. */
   getPlanningTraceWidth(): number {
     if (!this.opts.planAtNominalWidth) return this.minTraceWidth
-    return Math.max(
-      this.minTraceWidth,
-      ...this.originalSrj.connections.map(
-        (connection) => connection.nominalTraceWidth ?? 0,
-      ),
+    const wanted = this.originalSrj.connections.map(
+      (connection) => connection.nominalTraceWidth ?? 0,
+    )
+    return Math.min(
+      Math.max(this.minTraceWidth, ...wanted),
+      this.minTraceWidth * 2,
+    )
+  }
+
+  /** The stretches of the finished routes narrower than their net wants. */
+  getNarrowStretches(): NarrowStretch[] {
+    return getNarrowStretches(
+      this.getOutputSimplifiedPcbTraces(),
+      this.originalSrj.connections,
     )
   }
 

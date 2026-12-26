@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { AutoroutingPipelineSolver9_PreloadedTraceGraph } from "lib/autorouter-pipelines/AutoroutingPipeline9_PreloadedTraceGraph/AutoroutingPipelineSolver9_PreloadedTraceGraph"
 import { twoNetsThroughGap } from "./twoNetsThroughGap"
 
-test("path search keeps room for the wanted width when asked to", () => {
+test("path search keeps room for the wanted width, up to twice the minimum", () => {
   const planned = [false, true].map((planAtNominalWidth) => {
     const solver = new AutoroutingPipelineSolver9_PreloadedTraceGraph(
       structuredClone(twoNetsThroughGap),
@@ -17,5 +17,5 @@ test("path search keeps room for the wanted width when asked to", () => {
     ]
   })
 
-  expect(planned).toEqual([[0.15], [0.4]])
+  expect(planned).toEqual([[0.15], [0.3]])
 })

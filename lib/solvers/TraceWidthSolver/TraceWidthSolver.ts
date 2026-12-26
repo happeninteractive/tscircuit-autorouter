@@ -235,7 +235,7 @@ export class TraceWidthSolver extends BaseSolver {
             `${s.length.toFixed(1)} mm at ${s.width} mm near (${s.start.x.toFixed(2)}, ${s.start.y.toFixed(2)}): ${s.reason}${s.blockedBy ? ` ${s.blockedBy}` : ""}`,
         )
       console.warn(
-        `TraceWidthSolver: ${name} wants ${shortfalls[0]!.wantedWidth} mm and is narrower for ${total.toFixed(1)} mm. ${stretches.join("; ")}`,
+        `TraceWidthSolver: ${name} wants ${shortfalls[0]!.wantedWidth} mm and is narrower for ${total.toFixed(1)} mm before any later widening pass. ${stretches.join("; ")}`,
       )
     }
   }

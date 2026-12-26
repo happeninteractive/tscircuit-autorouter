@@ -6,15 +6,19 @@ const MINIMUM_POWER_WIDTH_RATIO = 2
 /**
  * Select connections whose requested width is materially larger than the
  * board's ordinary routing width. This keeps signal and differential-pair
- * traces out of every mutating power-expansion pass by default.
+ * traces out of every mutating power-expansion pass by default. With
+ * `everyWiderNet`, any width above the board's minimum is selected.
  */
 export const getPowerTraceExpansionConnectionNames = (
   srj: SimpleRouteJson,
+  everyWiderNet = false,
 ): string[] => {
-  const minimumPowerWidth = Math.max(
-    srj.minTraceWidth + MINIMUM_POWER_WIDTH_INCREASE_MM,
-    srj.minTraceWidth * MINIMUM_POWER_WIDTH_RATIO,
-  )
+  const minimumPowerWidth = everyWiderNet
+    ? srj.minTraceWidth + 2e-6
+    : Math.max(
+        srj.minTraceWidth + MINIMUM_POWER_WIDTH_INCREASE_MM,
+        srj.minTraceWidth * MINIMUM_POWER_WIDTH_RATIO,
+      )
   return srj.connections.flatMap((connection) => {
     const nominalWidth =
       connection.nominalTraceWidth ?? srj.nominalTraceWidth ?? srj.minTraceWidth
